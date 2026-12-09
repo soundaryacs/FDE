@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Local RAG · Ask your documents</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, system-ui, sans-serif; background: #f4f4f6; color: #1d1d1f;
+         display: grid; grid-template-columns: 300px 1fr; height: 100vh; }
+
+  /* ---------- left: documents ---------- */
+  aside { background: #fff; border-right: 1px solid #ddd; display: flex; flex-direction: column; min-height: 0; }
+  aside h2 { font-size: 15px; margin: 16px 16px 4px; }
+  aside .hint { font-size: 12px; color: #666; margin: 0 16px 12px; }
+  #drop { margin: 0 16px 12px; padding: 18px 12px; border: 2px dashed #b8c4d6; border-radius: 10px; text-align: center;
+          font-size: 13px; color: #445; cursor: pointer; }
+  #drop.over { background: #eaf2ff; border-color: #0a66d8; }
+  #drop b { color: #0a66d8; }
+  #upload-status { font-size: 12px; margin: 0 16px 8px; min-height: 16px; color: #555; }
+  #docs { list-style: none; margin: 0; padding: 0 8px 16px; overflow-y: auto; flex: 1; }
+  #docs li { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 8px; font-size: 13px; }
+  #docs li:hover { background: #f4f4f6; }
+  #docs .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #docs .chunks { font-size: 11px; color: #1a7f37; white-space: nowrap; }
+  #docs button { border: 0; background: none; color: #999; cursor: pointer; font-size: 15px; padding: 0 4px; }
+  #docs button:hover { color: #c62828; }
+  #docs .empty { color: #888; justify-content: center; }
+
+  /* ---------- right: chat ---------- */
+  main { display: flex; flex-direction: column; min-height: 0; }
+  header { padding: 12px 20px; background: #fff; border-bottom: 1px solid #ddd; display: flex; justify-content: space-between; align-items: center; }
+  header h1 { font-size: 16px; margin: 0; }
+  #status { font-size: 12px; color: #666; }
+  #log { flex: 1; overflow-y: auto; padding: 20px; }
+  #log > * { max-width: 820px; margin-left: auto; margin-right: auto; }
+  .msg { padding: 10px 14px; border-radius: 12px; margin-top: 10px; white-space: pre-wrap; line-height: 1.45; }
+  .user { background: #0a66d8; color: #fff; width: fit-content; max-width: 80%; margin-right: 0 !important; }
+  .bot { background: #fff; border: 1px solid #e2e2e2; }
+  .err { background: #fde8e8; color: #9b1c1c; }
+  details.sources { font-size: 12px; color: #555; margin-top: 4px; }
+  details.sources summary { cursor: pointer; padding: 4px 2px; }
+  .src { background: #fff; border: 1px solid #e6e6e6; border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+  .src .meta { font-weight: 600; color: #333; margin-bottom: 4px; }
+  .src .score { font-weight: 400; color: #888; }
+  .welcome { text-align: center; color: #666; margin-top: 12vh !important; line-height: 1.6; }
+  .welcome h2 { color: #1d1d1f; }
+  form { display: flex; gap: 8px; padding: 12px 20px; background: #fff; border-top: 1px solid #ddd; }
+  textarea { flex: 1; resize: none; height: 48px; padding: 10px; font: inherit; border: 1px solid #ccc; border-radius: 8px; }
+  form button { padding: 0 18px; border: 0; border-radius: 8px; background: #0a66d8; color: #fff; font: inherit; cursor: pointer; }
+  form button:disabled { background: #999; cursor: default; }
+</style>
+</head>
+<body>
+<aside>
+  <h2>Knowledge base</h2>
+  <p class="hint">Uploaded files are split into chunks and indexed on this Mac.</p>
+  <label id="drop">
+    <b>Upload a file</b> or drag it here<br>
+    <span style="font-size:11px;color:#777">PDF, TXT, MD · max 25 MB</span>
+    <input type="file" id="file" accept=".pdf,.txt,.md" multiple hidden>
+  </label>
+  <div id="upload-status"></div>
+  <ul id="docs"></ul>
+</aside>
+
+<main>
+  <header>
+    <h1>Ask your documents</h1>
+    <span id="status">checking server…</span>
+  </header>
+  <div id="log">
+    <div class="welcome">
+      <h2>Local RAG assistant</h2>
+      Upload a document on the left, then ask a question about it.<br>
+      Answers use only your documents and list the passages they came from.
+    </div>
+  </div>
+  <form id="form">
+    <textarea id="input" placeholder="Ask a question about your documents. Enter to send, Shift+Enter for a new line." autofocus></textarea>
+    <button id="send">Ask</button>
+  </form>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const log = $("log"), input = $("input"), send = $("send");
+
+// ---------- server status ----------
+fetch("/api/health").then(r => r.json()).then(info => {
+  $("status").textContent = `● ${info.llm} · ${info.device}`;
+  $("status").style.color = "#1a7f37";
+}).catch(() => {
+  $("status").textContent = "server not reachable: is chat_app.py running?";
+  $("status").style.color = "#9b1c1c";
+});
+
+// ---------- documents ----------
+async function refreshDocs() {
+  const docs = await (await fetch("/api/documents")).json();
+  const ul = $("docs");
+  ul.innerHTML = "";
+  if (!docs.length) { ul.innerHTML = '<li class="empty">No documents yet</li>'; return; }
+  for (const d of docs) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span>📄</span><span class="name"></span><span class="chunks">${d.chunks} chunks</span><button title="Remove">✕</button>`;
+    li.querySelector(".name").textContent = d.name;
+    li.querySelector(".name").title = d.name;
+    li.querySelector("button").onclick = async () => {
+      if (!confirm(`Remove "${d.name}" from the knowledge base?`)) return;
+      await fetch("/api/documents/" + encodeURIComponent(d.name), { method: "DELETE" });
+      refreshDocs();
+    };
+    ul.appendChild(li);
+  }
+}
+refreshDocs();
+
+async function uploadFiles(files) {
+  for (const f of files) {
+    $("upload-status").textContent = `Indexing ${f.name}…`;
+    const fd = new FormData();
+    fd.append("file", f);
+    const res = await fetch("/api/upload", { method: "POST", body: fd });
+    const data = await res.json();
+    $("upload-status").textContent = res.ok ? `✓ ${data.name}: ${data.chunks} chunks indexed` : `✗ ${f.name}: ${data.detail}`;
+    $("upload-status").style.color = res.ok ? "#1a7f37" : "#9b1c1c";
+  }
+  refreshDocs();
+}
+$("file").onchange = e => { uploadFiles(e.target.files); e.target.value = ""; };
+const drop = $("drop");
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); uploadFiles(e.dataTransfer.files); };
+
+// ---------- chat ----------
+function add(cls, text) {
+  log.querySelector(".welcome")?.remove();
+  const div = document.createElement("div");
+  div.className = "msg " + cls;
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return div;
+}
+
+function showSources(sources) {
+  if (!sources.length) return;
+  const box = document.createElement("details");
+  box.className = "sources";
+  box.innerHTML = `<summary>Sources (${sources.length} passages)</summary>`;
+  sources.forEach((s, i) => {
+    const div = document.createElement("div");
+    div.className = "src";
+    div.innerHTML = `<div class="meta">[${i + 1}] <span class="file"></span> · page ${s.page} <span class="score">· match ${(s.score * 100).toFixed(0)}%</span></div><div class="text"></div>`;
+    div.querySelector(".file").textContent = s.source;
+    div.querySelector(".text").textContent = s.text;
+    box.appendChild(div);
+  });
+  log.appendChild(box);
+}
+
+async function ask(question) {
+  add("user", question);
+  const bot = add("bot", "Searching documents…");
+  send.disabled = true;
+  try {
+    const res = await fetch("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question }),
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status + ": " + await res.text());
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "", sources = null, answer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      if (sources === null) {                 // first line = JSON with the sources
+        const nl = buf.indexOf("\n");
+        if (nl === -1) continue;
+        sources = JSON.parse(buf.slice(0, nl)).sources;
+        buf = buf.slice(nl + 1);
+        bot.textContent = "";
+      }
+      answer += buf; buf = "";
+      bot.textContent = answer;
+      log.scrollTop = log.scrollHeight;
+    }
+    showSources(sources || []);
+    log.scrollTop = log.scrollHeight;
+  } catch (e) {
+    bot.className = "msg err";
+    bot.textContent = "Error: " + e.message;
+  } finally {
+    send.disabled = false;
+    input.focus();
+  }
+}
+
+$("form").addEventListener("submit", e => {
+  e.preventDefault();
+  const q = input.value.trim();
+  if (!q || send.disabled) return;
+  input.value = "";
+  ask(q);
+});
+input.addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("form").requestSubmit(); }
+});
+</script>
+</body>
+</html>

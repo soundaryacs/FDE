@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Local Qwen Chat</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, system-ui, sans-serif; background: #f4f4f6; color: #1d1d1f;
+         display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 12px 20px; background: #fff; border-bottom: 1px solid #ddd; display: flex; justify-content: space-between; align-items: center; }
+  header h1 { font-size: 16px; margin: 0; }
+  #status { font-size: 13px; color: #666; }
+  #log { flex: 1; overflow-y: auto; padding: 20px; max-width: 800px; width: 100%; margin: 0 auto; }
+  .msg { padding: 10px 14px; border-radius: 12px; margin: 8px 0; white-space: pre-wrap; line-height: 1.45; max-width: 85%; }
+  .user { background: #0a66d8; color: #fff; margin-left: auto; }
+  .bot { background: #fff; border: 1px solid #e2e2e2; }
+  .err { background: #fde8e8; color: #9b1c1c; }
+  form { display: flex; gap: 8px; padding: 12px 20px; background: #fff; border-top: 1px solid #ddd; }
+  textarea { flex: 1; resize: none; height: 48px; padding: 10px; font: inherit; border: 1px solid #ccc; border-radius: 8px; }
+  button { padding: 0 18px; border: 0; border-radius: 8px; background: #0a66d8; color: #fff; font: inherit; cursor: pointer; }
+  button:disabled { background: #999; cursor: default; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Local Qwen Chat</h1>
+  <span id="status">Qwen/Qwen3-0.6B</span>
+</header>
+<div id="log"></div>
+<form id="form">
+  <textarea id="input" placeholder="Type a message. Enter to send, Shift+Enter for a new line." autofocus></textarea>
+  <button id="send">Send</button>
+</form>
+<script>
+// The page is served by chat_app.py, so "/api/..." goes to the same Python app.
+const history = [];
+const log = document.getElementById("log");
+const input = document.getElementById("input");
+const send = document.getElementById("send");
+const status = document.getElementById("status");
+
+function add(cls, text) {
+  const div = document.createElement("div");
+  div.className = "msg " + cls;
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return div;
+}
+
+async function checkServer() {
+  try {
+    const r = await fetch("/api/health");
+    const info = await r.json();
+    status.textContent = r.ok ? `● ${info.model} on ${info.device}` : "server error";
+    status.style.color = r.ok ? "#1a7f37" : "#9b1c1c";
+  } catch {
+    status.textContent = "server not reachable: is chat_app.py running?";
+    status.style.color = "#9b1c1c";
+  }
+}
+checkServer();
+
+async function chat(text) {
+  history.push({ role: "user", content: text });
+  add("user", text);
+  const bot = add("bot", "…");
+  send.disabled = true;
+  let reply = "";
+  try {
+    // Send the whole conversation so the model remembers earlier messages.
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: history, max_new_tokens: 512 }),
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status + ": " + await res.text());
+    // The reply arrives as plain text, a few words at a time.
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      reply += decoder.decode(value, { stream: true });
+      bot.textContent = reply;
+      log.scrollTop = log.scrollHeight;
+    }
+    history.push({ role: "assistant", content: reply });
+  } catch (e) {
+    bot.className = "msg err";
+    bot.textContent = "Error: " + e.message;
+    history.pop();
+  } finally {
+    send.disabled = false;
+    input.focus();
+  }
+}
+
+document.getElementById("form").addEventListener("submit", e => {
+  e.preventDefault();
+  const text = input.value.trim();
+  if (!text || send.disabled) return;
+  input.value = "";
+  chat(text);
+});
+input.addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); document.getElementById("form").requestSubmit(); }
+});
+</script>
+</body>
+</html>

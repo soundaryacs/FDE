@@ -1,0 +1,5 @@
+# Secrets and things the app creates while running
+.env
+data/
+__pycache__/
+.ipynb_checkpoints/

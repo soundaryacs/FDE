@@ -1,0 +1,5 @@
+# Your uploaded files and the vector index are created when you run the app
+documents/
+store/
+__pycache__/
+.ipynb_checkpoints/
