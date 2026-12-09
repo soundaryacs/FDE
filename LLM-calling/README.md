@@ -329,7 +329,6 @@ GEN-AI/
 └── LLM-calling/
     ├── .env              # your API keys (local only, NOT in git)
     ├── practice.ipynb    # the practice notebook
-    ├── local_transformers_qwen.ipynb  # run Qwen3-0.6B locally with Hugging Face Transformers (no API key)
     └── README.md         # this guide
 ```
 
