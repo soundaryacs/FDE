@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nested Prompts Chatbot</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #f4f5f7; color: #1f2328; }
+  header { background: #1f2a44; color: #fff; padding: 14px 24px; }
+  header h1 { margin: 0; font-size: 18px; }
+  header p { margin: 4px 0 0; font-size: 13px; opacity: .8; }
+  .tabs { display: flex; gap: 4px; padding: 12px 24px 0; }
+  .tab { border: 0; background: #dfe3ea; padding: 10px 16px; border-radius: 8px 8px 0 0; cursor: pointer; font-size: 14px; }
+  .tab.active { background: #fff; font-weight: 600; }
+  main { display: grid; grid-template-columns: 1fr 360px; gap: 16px; padding: 0 24px 24px; height: calc(100vh - 120px); }
+  .panel { background: #fff; border-radius: 0 8px 8px 8px; display: flex; flex-direction: column; min-height: 0; }
+  .side { background: #fff; border-radius: 8px; padding: 14px; overflow: auto; margin-top: 0; }
+  .side h2 { font-size: 14px; margin: 0 0 8px; }
+  .settings { display: flex; gap: 10px; padding: 12px; border-bottom: 1px solid #e5e7eb; flex-wrap: wrap; }
+  .settings label { font-size: 12px; color: #57606a; display: flex; flex-direction: column; gap: 4px; }
+  select, input, textarea { font: inherit; padding: 8px; border: 1px solid #d0d7de; border-radius: 6px; }
+  #messages { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 80%; padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; line-height: 1.45; font-size: 14px; }
+  .human { align-self: flex-end; background: #2f6feb; color: #fff; }
+  .ai { align-self: flex-start; background: #eef1f5; }
+  .error { align-self: center; background: #ffebe9; color: #a40e26; }
+  .step { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px; }
+  .step b { display: block; font-size: 12px; color: #57606a; margin-bottom: 4px; }
+  form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #e5e7eb; }
+  form input { flex: 1; }
+  button.send { background: #2f6feb; color: #fff; border: 0; border-radius: 6px; padding: 0 18px; cursor: pointer; }
+  button.send:disabled { opacity: .5; }
+  button.clear { background: none; border: 1px solid #d0d7de; border-radius: 6px; padding: 0 12px; cursor: pointer; }
+  .pmsg { font-size: 12px; border-left: 3px solid #d0d7de; padding: 4px 8px; margin-bottom: 6px; white-space: pre-wrap; }
+  .pmsg.system { border-color: #bf8700; } .pmsg.human { border-color: #2f6feb; } .pmsg.ai { border-color: #1a7f37; }
+  .pmsg span { font-weight: 600; text-transform: uppercase; font-size: 11px; }
+  .hint { font-size: 13px; color: #57606a; line-height: 1.5; }
+  code { background: #eef1f5; padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Nested Prompts Chatbot</h1>
+  <p>LangChain ChatPromptTemplate + Groq &middot; Day-2 Prompting</p>
+</header>
+
+<div class="tabs">
+  <button class="tab active" data-mode="chat">1. Nested templates (chat)</button>
+  <button class="tab" data-mode="nested">2. Nested chain (3 prompts)</button>
+</div>
+
+<main>
+  <section class="panel">
+    <div class="settings" id="chatSettings">
+      <label>Role (persona_prompt)<select id="role"></select></label>
+      <label>Answer style (rules_prompt)<select id="style"></select></label>
+    </div>
+    <div class="settings" id="nestedSettings" hidden>
+      <label>Learner level
+        <select id="level"><option>beginner</option><option>intermediate</option><option>advanced</option></select>
+      </label>
+    </div>
+    <div id="messages"></div>
+    <form id="form">
+      <input id="question" placeholder="Ask a question, e.g. What is Amazon S3?" autocomplete="off" required>
+      <button class="send" id="send">Send</button>
+      <button class="clear" type="button" id="clear">Clear</button>
+    </form>
+  </section>
+
+  <aside class="side" id="side">
+    <h2>What is happening?</h2>
+    <div id="explain"></div>
+    <h2 style="margin-top:14px">Prompt sent to the model</h2>
+    <div id="promptView" class="hint">Send a message to see it.</div>
+  </aside>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let mode = "chat";
+let history = [];  // [["human", "..."], ["ai", "..."]]
+
+const EXPLAIN = {
+  chat: `<p class="hint">Three small templates are joined with <code>+</code>:</p>
+    <p class="hint"><code>persona_prompt</code> (role) +<br><code>rules_prompt</code> (style) +<br>
+    <code>conversation_prompt</code> (history + question)</p>
+    <p class="hint">The chat history is passed in through <code>MessagesPlaceholder("history")</code>, so the bot remembers earlier messages.</p>`,
+  nested: `<p class="hint">Three prompts run one after another. Each answer becomes a <code>{variable}</code> in the next prompt:</p>
+    <p class="hint">question &rarr; <code>improve_prompt</code> &rarr; <b>better_question</b><br>
+    &rarr; <code>answer_prompt</code> &rarr; <b>answer</b><br>
+    &rarr; <code>summary_prompt</code> &rarr; <b>summary</b></p>
+    <p class="hint">This makes 3 model calls, so it takes a little longer.</p>`,
+};
+
+function addBubble(cls, text) {
+  const div = document.createElement("div");
+  div.className = "msg " + cls;
+  div.textContent = text;
+  $("messages").appendChild(div);
+  $("messages").scrollTop = $("messages").scrollHeight;
+  return div;
+}
+
+function addSteps(result) {
+  const box = document.createElement("div");
+  box.className = "msg ai";
+  [["Step 1 - better_question", result.better_question],
+   ["Step 2 - answer", result.answer],
+   ["Step 3 - summary", result.summary]].forEach(([title, text]) => {
+    const step = document.createElement("div");
+    step.className = "step";
+    step.style.marginBottom = "8px";
+    const b = document.createElement("b");
+    b.textContent = title;
+    step.appendChild(b);
+    step.appendChild(document.createTextNode(text));
+    box.appendChild(step);
+  });
+  $("messages").appendChild(box);
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+
+function showPrompt(messages) {
+  const view = $("promptView");
+  view.className = "";
+  view.replaceChildren();
+  messages.forEach((m) => {
+    const div = document.createElement("div");
+    div.className = "pmsg " + m.role;
+    const label = document.createElement("span");
+    label.textContent = m.role;
+    div.appendChild(label);
+    div.appendChild(document.createTextNode("\n" + m.content));
+    view.appendChild(div);
+  });
+}
+
+function setMode(newMode) {
+  mode = newMode;
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.mode === mode));
+  $("chatSettings").hidden = mode !== "chat";
+  $("nestedSettings").hidden = mode !== "nested";
+  $("explain").innerHTML = EXPLAIN[mode];
+  $("promptView").className = "hint";
+  $("promptView").textContent = mode === "chat" ? "Send a message to see it." : "Each step's output is shown in the chat.";
+  clearChat();
+}
+
+function clearChat() {
+  history = [];
+  $("messages").replaceChildren();
+}
+
+async function post(url, body) {
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const question = $("question").value.trim();
+  if (!question) return;
+  $("question").value = "";
+  $("send").disabled = true;
+  addBubble("human", question);
+  const thinking = addBubble("ai", mode === "chat" ? "Thinking..." : "Running 3 prompts...");
+  try {
+    if (mode === "chat") {
+      const data = await post("/api/chat", { role: $("role").value, style: $("style").value, question, history });
+      thinking.textContent = data.answer;
+      history.push(["human", question], ["ai", data.answer]);
+      showPrompt(data.prompt);
+    } else {
+      const data = await post("/api/nested", { question, level: $("level").value });
+      thinking.remove();
+      addSteps(data);
+    }
+  } catch (err) {
+    thinking.remove();
+    addBubble("error", err.message);
+  }
+  $("send").disabled = false;
+  $("question").focus();
+});
+
+document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => setMode(t.dataset.mode)));
+$("clear").addEventListener("click", clearChat);
+["role", "style"].forEach((id) => $(id).addEventListener("change", clearChat));
+
+fetch("/api/options").then((r) => r.json()).then(({ roles, styles }) => {
+  roles.forEach((r) => $("role").add(new Option(r)));
+  styles.forEach((s) => $("style").add(new Option(s)));
+});
+setMode("chat");
+</script>
+</body>
+</html>
